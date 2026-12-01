@@ -125,7 +125,7 @@ class KindaGarten_Ollama(object):
         if system_prompt is not None:
             self.messages.append({
                 "role": "system",
-                "coontent": system_prompt
+                "content": system_prompt
             })
 
     def send_message(self,
