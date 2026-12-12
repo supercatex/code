@@ -36,12 +36,13 @@ LEFT_ARM_MOTORS_DEG: List[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 RIGHT_ARM_MOTORS_RAD: List[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 RIGHT_ARM_MOTORS_DEG: List[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
-# 機器人連桿尺寸與雙肩中心距 (單位: 公尺 m)
+# 機器人連桿尺寸與雙肩中心距 (單位: 公尺 m) 與 J1 安裝偏角 (單位: 度 deg)
 ROBOT_LINK_LENGTHS: Dict[str, float] = {
     "W": 0.18,
     "L1": 0.20,
     "L2": 0.20,
     "L3": 0.16,
+    "J1_cant_deg": 10.0,
 }
 
 # 狀態版本號與最後更新時間戳 (用於前端與外部客戶端同步偵測)
@@ -51,22 +52,22 @@ LAST_UPDATED_TS: float = time.time()
 # 左右臂物理關節活動範圍限位 (單位: 度 deg)
 JOINT_LIMITS_DEG: Dict[str, List[Tuple[float, float]]] = {
     "left": [
-        (-180.0, 45.0),  # J1 肩俯仰 (Y)
-        (-10.0, 190.0),  # J2 肩外展 (X, +Y側)
-        (-90.0, 90.0),  # J3 臂自轉 (Z)
-        (-135.0, 0.0),  # J4 肘俯仰 (Y)
-        (-90.0, 90.0),  # J5 前臂轉 (Z)
-        (-40.0, 40.0),  # J6 腕俯仰 (Y)
-        (-45.0, 45.0),  # J7 腕側擺 (X)
+        (-180.0, 45.0),   # J1 肩俯仰 (Y)
+        (-10.0, 190.0),   # J2 肩外展 (X, +Y側)
+        (-90.0, 90.0),    # J3 臂自轉 (Z)
+        (-135.0, 0.0),    # J4 肘俯仰 (Y)
+        (-90.0, 90.0),    # J5 前臂轉 (Z)
+        (-40.0, 40.0),    # J6 腕俯仰 (Y)
+        (-45.0, 45.0),    # J7 腕側擺 (X)
     ],
     "right": [
-        (-180.0, 45.0),  # J1 肩俯仰 (Y)
-        (-190.0, 10.0),  # J2 肩外展 (X, -Y側)
-        (-90.0, 90.0),  # J3 臂自轉 (Z)
-        (-135.0, 0.0),  # J4 肘俯仰 (Y)
-        (-90.0, 90.0),  # J5 前臂轉 (Z)
-        (-40.0, 40.0),  # J6 腕俯仰 (Y)
-        (-45.0, 45.0),  # J7 腕側擺 (X)
+        (-180.0, 45.0),   # J1 肩俯仰 (Y)
+        (-190.0, 10.0),   # J2 肩外展 (X, -Y側)
+        (-90.0, 90.0),    # J3 臂自轉 (Z)
+        (-135.0, 0.0),    # J4 肘俯仰 (Y)
+        (-90.0, 90.0),    # J5 前臂轉 (Z)
+        (-40.0, 40.0),    # J6 腕俯仰 (Y)
+        (-45.0, 45.0),    # J7 腕側擺 (X)
     ],
 }
 
@@ -95,11 +96,12 @@ def _mat4_mul(A: List[List[float]], B: List[List[float]]) -> List[List[float]]:
 
 
 def compute_arm_fk_matrix(
-        q_rad: Sequence[float], side: str, lengths: Dict[str, float]
+    q_rad: Sequence[float], side: str, lengths: Dict[str, float]
 ) -> List[List[float]]:
-    """計算單側 7-DoF 機械臂相對於雙肩中心 {Torso} 的 4x4 齊次變換矩陣"""
+    """計算單側 7-DoF 機械臂相對於雙肩中心 {Torso} 的 4x4 齊次變換矩陣 (含 J1 軸線偏角與 J2 垂直零位補償)"""
     q1, q2, q3, q4, q5, q6, q7 = q_rad
     W, L1, L2, L3 = lengths["W"], lengths["L1"], lengths["L2"], lengths["L3"]
+    j1_cant_rad = math.radians(float(lengths.get("J1_cant_deg", 10.0)))
     side_sign = 1.0 if side == "left" else -1.0
 
     def rot_x(t: float) -> List[List[float]]:
@@ -122,16 +124,18 @@ def compute_arm_fk_matrix(
 
     T = trans_y(side_sign * (W / 2.0))
     for step in (
-            rot_y(q1),
-            rot_x(q2),
-            rot_z(q3),
-            trans_z(-L1),
-            rot_y(q4),
-            trans_z(-L2),
-            rot_z(q5),
-            rot_y(q6),
-            rot_x(q7),
-            trans_z(-L3),
+        rot_x(side_sign * j1_cant_rad),
+        rot_y(q1),
+        rot_x(-side_sign * j1_cant_rad),
+        rot_x(q2),
+        rot_z(q3),
+        trans_z(-L1),
+        rot_y(q4),
+        trans_z(-L2),
+        rot_z(q5),
+        rot_y(q6),
+        rot_x(q7),
+        trans_z(-L3),
     ):
         T = _mat4_mul(T, step)
     return T
@@ -249,7 +253,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <body class="bg-slate-950 text-slate-100 font-sans antialiased overflow-x-hidden selection:bg-sky-500/30 selection:text-sky-200">
   <!-- 主版面：左側 3D 畫布 + 右側雙臂獨立控制與運動學面板 -->
   <div class="flex flex-col lg:flex-row min-h-screen lg:h-screen lg:overflow-hidden">
-
+    
     <!-- 左側：3D 視口區域 -->
     <div class="relative w-full lg:w-[58%] xl:w-[62%] h-[56vh] sm:h-[62vh] lg:h-full bg-slate-900 border-b lg:border-b-0 lg:border-r border-slate-800 flex-shrink-0">
       <div id="canvas-container" class="w-full h-full cursor-grab active:cursor-grabbing"></div>
@@ -272,14 +276,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             ROS REP-103 Z-Up 坐標系：
             <span class="text-rose-400 font-mono font-semibold">+X 前方</span> ·
             <span class="text-emerald-400 font-mono font-semibold">+Y 左側</span> ·
-            <span class="text-sky-400 font-mono font-semibold">+Z 垂直向上</span>
+            <span class="text-sky-400 font-mono font-semibold">+Z 垂直向上</span> ·
+            <span id="j1-cant-badge" class="text-amber-300 font-mono font-semibold">J1 偏角: ±10° (J2 垂直歸零)</span>
           </p>
         </div>
       </div>
 
       <!-- 頂部浮動檢視輔助工具列 -->
       <div class="absolute top-3 right-3 sm:top-4 sm:right-4 flex flex-col items-end gap-2 z-10">
-        <!-- 視角預設切換 -->
         <div class="bg-slate-900/85 backdrop-blur-md border border-slate-700/80 rounded-xl p-1.5 shadow-xl flex flex-wrap justify-end gap-1.5">
           <button onclick="setCameraView('full')" class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-sky-600 hover:bg-sky-500 text-white transition shadow-sm">
             全身正面視角
@@ -292,7 +296,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </button>
         </div>
 
-        <!-- 視覺化開關控制 -->
         <div class="bg-slate-900/85 backdrop-blur-md border border-slate-700/80 rounded-xl px-3.5 py-2.5 shadow-xl flex flex-col gap-2 text-xs">
           <label class="flex items-center gap-2 cursor-pointer select-none text-slate-200 hover:text-white">
             <input id="toggle-forearm-xray" type="checkbox" class="rounded border-slate-600 bg-slate-800 text-sky-500 focus:ring-0" />
@@ -327,7 +330,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     <!-- 右側：雙臂獨立控制與運動學遙測側邊欄 -->
     <div class="w-full lg:w-[42%] xl:w-[38%] lg:h-full lg:overflow-y-auto bg-slate-950 p-4 sm:p-5 flex flex-col gap-4">
-
+      
       <!-- 1. 雙臂動作模式與快速同步/互換工具 -->
       <section class="bg-slate-900/95 border border-slate-800 rounded-2xl p-4 shadow-lg">
         <div class="flex items-center justify-between mb-3">
@@ -340,7 +343,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </span>
         </div>
 
-        <!-- 獨立動作 vs 鏡像連動 切換 -->
         <div class="grid grid-cols-2 gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800 mb-3">
           <button id="btn-mode-independent" onclick="setControlMode('independent')"
             class="py-2 px-3 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 shadow-sm">
@@ -352,7 +354,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </button>
         </div>
 
-        <!-- 快速動作複製與互換按鈕 -->
         <div class="grid grid-cols-3 gap-2">
           <button onclick="copyLeftToRight('same')" class="py-1.5 px-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200 transition">
             左 → 右同向複製
@@ -409,7 +410,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </section>
 
-      <!-- 3. 雙臂並排獨立關節滑桿控制 (左臂 qL1~qL7 | 右臂 qR1~qR7) -->
+      <!-- 3. 雙臂並排獨立關節滑桿控制 -->
       <section class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 shadow-lg">
         <div class="flex items-center justify-between mb-3">
           <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
@@ -426,7 +427,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <!-- 並排雙欄標題列 -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-2">
           <div class="bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-1.5 flex items-center justify-between">
             <span class="text-xs font-bold text-amber-300 flex items-center gap-1.5">
@@ -442,36 +442,40 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <!-- 7 列關節並排滑桿容器 -->
         <div id="dual-joint-sliders-container" class="flex flex-col gap-2"></div>
       </section>
 
-      <!-- 4. 連桿幾何尺寸與肩距設定 -->
+      <!-- 4. 連桿幾何尺寸與肩部安裝偏角設定 -->
       <section class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 shadow-lg">
         <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2 mb-3">
           <span class="w-1.5 h-4 bg-emerald-400 rounded-full"></span>
-          連桿幾何尺寸與肩距設定 (公尺 m)
+          連桿幾何尺寸與肩部安裝偏角設定
         </h2>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
           <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-            <label for="input-W" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">W 雙肩中心距</label>
+            <label for="input-W" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">W 雙肩中心距 (m)</label>
             <input id="input-W" type="number" step="0.01" min="0.10" max="0.60" value="0.18"
               class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-500" />
           </div>
           <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-            <label for="input-L1" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">L₁ 大臂長</label>
+            <label for="input-L1" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">L₁ 大臂長 (m)</label>
             <input id="input-L1" type="number" step="0.01" min="0.08" max="0.80" value="0.20"
               class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-500" />
           </div>
           <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-            <label for="input-L2" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">L₂ 前臂總長</label>
+            <label for="input-L2" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">L₂ 前臂總長 (m)</label>
             <input id="input-L2" type="number" step="0.01" min="0.10" max="0.80" value="0.20"
               class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-500" />
           </div>
           <div class="bg-slate-950/75 border border-slate-800 rounded-xl p-2">
-            <label for="input-L3" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">L₃ 腕至TCP</label>
+            <label for="input-L3" class="block text-[10px] text-slate-400 mb-1 whitespace-nowrap">L₃ 腕至TCP (m)</label>
             <input id="input-L3" type="number" step="0.01" min="0.04" max="0.50" value="0.16"
               class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-500" />
+          </div>
+          <div class="bg-slate-950/75 border border-amber-400/30 rounded-xl p-2 col-span-2 sm:col-span-1">
+            <label for="input-J1-cant" class="block text-[10px] text-amber-300 mb-1 whitespace-nowrap">J1 偏角 (°)</label>
+            <input id="input-J1-cant" type="number" step="1" min="-45" max="45" value="10"
+              class="w-full bg-slate-900 border border-amber-400/40 rounded-lg px-2 py-1 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400" />
           </div>
         </div>
       </section>
@@ -483,7 +487,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <span class="w-1.5 h-4 bg-purple-400 rounded-full"></span>
             雙臂即時 FK 遙測對比
           </h2>
-          <!-- 坐標系基準切換：{Torso} 全局 vs {L0}/{R0} 局部肩部 -->
           <div class="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
             <button id="btn-frame-torso" onclick="setTelemetryFrame('torso')"
               class="px-2 py-0.5 rounded-md bg-purple-500/25 text-purple-200 font-medium transition">
@@ -496,9 +499,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <!-- 左右臂 TCP 位置並排對比卡片 -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-3 font-mono">
-          <!-- 左臂卡片 -->
           <div class="bg-slate-950/90 border border-amber-400/30 rounded-xl p-3">
             <div class="flex items-center justify-between mb-1.5">
               <span class="text-xs font-bold text-amber-300 font-sans">左臂 TCP_L</span>
@@ -520,7 +521,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             </div>
           </div>
 
-          <!-- 右臂卡片 -->
           <div class="bg-slate-950/90 border border-sky-400/30 rounded-xl p-3">
             <div class="flex items-center justify-between mb-1.5">
               <span class="text-xs font-bold text-sky-300 font-sans">右臂 TCP_R</span>
@@ -543,7 +543,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <!-- 4x4 齊次變換矩陣檢視器 (可切換左臂 T_L 或右臂 T_R) -->
         <div>
           <div class="flex items-center justify-between mb-1.5">
             <div class="flex items-center gap-1.5">
@@ -563,9 +562,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
           <div class="bg-slate-950 border border-slate-800 rounded-xl p-2 overflow-x-auto">
             <table class="w-full text-right font-mono text-[11px] sm:text-xs border-collapse">
-              <tbody id="matrix-table-body" class="divide-y divide-slate-900">
-                <!-- 由 JavaScript 動態填入 4x4 數值 -->
-              </tbody>
+              <tbody id="matrix-table-body" class="divide-y divide-slate-900"></tbody>
             </table>
           </div>
         </div>
@@ -574,7 +571,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- 輕量提示氣泡 (取代 alert) -->
+  <!-- 輕量提示氣泡 -->
   <div id="toast-msg" class="fixed bottom-5 right-5 bg-slate-800 border border-sky-500/50 text-slate-100 px-4 py-2.5 rounded-xl shadow-2xl text-xs font-medium opacity-0 pointer-events-none transition-opacity duration-300 z-50">
     已複製矩陣至剪貼簿
   </div>
@@ -604,7 +601,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     let telemetryFrame = 'torso';
     let matrixArm = 'left';
 
-    let linkLengths = { W: 0.18, L1: 0.20, L2: 0.20, L3: 0.16 };
+    let linkLengths = { W: 0.18, L1: 0.20, L2: 0.20, L3: 0.16, J1_cant_deg: 10 };
 
     let animLeft = {
       active: false,
@@ -691,7 +688,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     async function pollFlaskServerState(initialLoad = false) {
-      // 若本地正在執行平滑動畫或連續演示，優先以本地狀態推送至伺服器
       if (!initialLoad && (animLeft.active || animRight.active || asyncDemoActive)) {
         return;
       }
@@ -723,6 +719,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
                   dimsChanged = true;
                 }
               });
+              if (typeof data.link_lengths.J1_cant_deg === 'number' && data.link_lengths.J1_cant_deg !== linkLengths.J1_cant_deg) {
+                linkLengths.J1_cant_deg = data.link_lengths.J1_cant_deg;
+                const inpCant = document.getElementById('input-J1-cant');
+                if (inpCant) inpCant.value = linkLengths.J1_cant_deg.toFixed(0);
+                dimsChanged = true;
+              }
               if (dimsChanged) {
                 if (updateTorsoWidthCallback) updateTorsoWidthCallback();
                 rebuildGeometryCallbacks.forEach((fn) => fn());
@@ -959,7 +961,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       screenPanel.position.set(0.071, 0, 0.19);
       torsoGroup.add(screenPanel);
 
-      // 螢幕白色「PC」標誌
       const logoMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.92 });
 
       const pStem = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.013, 0.078), logoMat);
@@ -1073,8 +1074,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       );
       j1Group.add(j1Housing);
 
+      const j1AxisRing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0322, 0.0322, 0.005, 24),
+        blackActuatorMat
+      );
+      j1AxisRing.position.y = -sideSign * 0.018;
+      j1Group.add(j1AxisRing);
+
+      // J2 零位補償群組：抵消 J1 安裝偏角，使 q1=0, q2=0 時雙臂 J2 垂直向下為零點
+      const j2OffsetGroup = new THREE.Group();
+      j1Group.add(j2OffsetGroup);
+
       const j2Group = new THREE.Group();
-      j1Group.add(j2Group);
+      j2OffsetGroup.add(j2Group);
 
       const shoulderBall = new THREE.Mesh(
         new THREE.SphereGeometry(0.035, 24, 24),
@@ -1173,7 +1185,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       innerCoreShaft.rotation.x = Math.PI / 2;
       j5Group.add(innerCoreShaft);
 
-      // 前臂背面 (-X) 綠色 2x6 排針 PCB 模組與白色連接排線
       const pcbGroup = new THREE.Group();
       const pcbBoard = new THREE.Mesh(
         new THREE.BoxGeometry(0.006, 0.017, 0.030),
@@ -1371,6 +1382,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       function createDogBoneRod() {
         const rodRoot = new THREE.Group();
+
         const shaft = new THREE.Mesh(
           new THREE.BoxGeometry(0.0054, 1, 0.0040),
           gunmetalRodMat
@@ -1466,9 +1478,17 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       };
 
       rebuildGeometryCallbacks.push(() => {
-        const { W, L1, L2, L3 } = linkLengths;
+        const { W, L1, L2, L3, J1_cant_deg } = linkLengths;
 
+        // 肩基座位置與 J1 軸線安裝偏角 (左臂 +J1_cant_deg, 右臂 -J1_cant_deg)
+        const cantRad = sideSign * ((J1_cant_deg * Math.PI) / 180);
         shoulderBaseGroup.position.set(0, sideSign * (W / 2), 0);
+        shoulderBaseGroup.rotation.x = cantRad;
+        // J2 零位補償偏角 (-cantRad)，確保雙臂 J2 垂直向下時為零點
+        j2OffsetGroup.rotation.x = -cantRad;
+
+        const badge = document.getElementById('j1-cant-badge');
+        if (badge) badge.textContent = `J1 偏角: ±${J1_cant_deg}° (J2 垂直歸零)`;
 
         const h1 = 0.45 * L1;
         const h2 = 0.20 * L1;
@@ -1517,6 +1537,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         sideSign,
         shoulderBaseGroup,
         j1Group,
+        j2OffsetGroup,
         j2Group,
         j3Group,
         j4Group,
@@ -1598,8 +1619,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function computeExactArmFK(qVec, lengths, side, frameMode) {
       const [q1, q2, q3, q4, q5, q6, q7] = qVec;
-      const { W, L1, L2, L3 } = lengths;
+      const { W, L1, L2, L3, J1_cant_deg } = lengths;
       const sideSign = side === 'left' ? 1 : -1;
+      const j1CantRad = ((J1_cant_deg || 0) * Math.PI) / 180;
 
       const rotX = (t) => {
         const c = Math.cos(t), s = Math.sin(t);
@@ -1620,7 +1642,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         ? transY(sideSign * (W / 2))
         : [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 
+      T = mat4Mul(T, rotX(sideSign * j1CantRad));
       T = mat4Mul(T, rotY(q1));
+      T = mat4Mul(T, rotX(-sideSign * j1CantRad));
       T = mat4Mul(T, rotX(q2));
       T = mat4Mul(T, rotZ(q3));
       T = mat4Mul(T, transZ(-L1));
@@ -1727,7 +1751,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       latestMatrixPlainText = plainLines.join('\n');
 
-      // 同步推送至 Flask 伺服器全局電機變量
       if (pushToServer) {
         schedulePushToFlask();
       }
@@ -2044,6 +2067,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         });
       });
 
+      const j1CantInput = document.getElementById('input-J1-cant');
+      if (j1CantInput) {
+        j1CantInput.addEventListener('input', (e) => {
+          const val = parseFloat(e.target.value);
+          if (!isNaN(val) && val >= -45 && val <= 45) {
+            linkLengths.J1_cant_deg = val;
+            rebuildGeometryCallbacks.forEach((fn) => fn());
+            updateArmAndTelemetry(true);
+          }
+        });
+      }
+
       document.getElementById('toggle-forearm-xray').addEventListener('change', (e) => {
         const isXray = e.target.checked;
         forearmTranslucentMaterials.forEach((mat) => {
@@ -2140,7 +2175,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       renderer.render(scene, camera);
     }
 
-    window.onload = async function () {
+    window.onload = function () {
       buildDualJointSliders();
       initThreeScene();
       bindUIListeners();
@@ -2149,8 +2184,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       syncAllSliders();
       updateArmAndTelemetry(false);
 
-      // 啟動時先讀取伺服器全局電機變量，之後每 250ms 輪詢外部更新
-      await pollFlaskServerState(true);
+      // 初次載入從 Flask 全局變量同步狀態，並每 250ms 輪詢外部更新
+      pollFlaskServerState(true);
       setInterval(() => pollFlaskServerState(false), 250);
 
       requestAnimationFrame(animate);
@@ -2162,74 +2197,77 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
 
 # ============================================================================
-# 4. Flask 路由與 REST API 端點
+# 4. Flask HTTP 路由與 REST API 端點
 # ============================================================================
 @app.route("/", methods=["GET"])
 def index() -> Response:
-    """回傳內嵌的 3D 雙臂運動學控制台網頁"""
-    return Response(HTML_TEMPLATE, mimetype="text/html; charset=utf-8")
+    """回傳內嵌的 3D 正向運動學視覺化網頁"""
+    return Response(HTML_TEMPLATE, mimetype="text/html")
 
 
 @app.route("/api/state", methods=["GET"])
-def get_robot_state() -> Response:
-    """讀取伺服器全局變量中的左右臂電機位置與 FK 末端座標"""
+def api_get_state() -> Response:
+    """讀取目前伺服器全局變量中的雙臂電機位置與 FK 末端座標"""
     with state_lock:
         return jsonify(build_state_snapshot())
 
 
 @app.route("/api/motors", methods=["POST"])
-def update_motor_positions() -> Tuple[Response, int]:
+def api_update_motors() -> Tuple[Response, int]:
     """
-    更新伺服器全局變量中的左右臂電機位置:
+    更新伺服器全局變量中的雙臂電機位置:
     支援 JSON 欄位:
-      - left_rad  : 長度 7 的左臂弧度陣列 (優先採用)
-      - left_deg  : 長度 7 的左臂角度陣列 (若未提供 left_rad 則自動轉弧度)
-      - right_rad : 長度 7 的右臂弧度陣列 (優先採用)
-      - right_deg : 長度 7 的右臂角度陣列 (若未提供 right_rad 則自動轉弧度)
-      - link_lengths : 可選字典 {"W": ..., "L1": ..., "L2": ..., "L3": ...}
+      - left_rad:  [float x 7] (左臂目標弧度)
+      - left_deg:  [float x 7] (左臂目標角度，若同時提供則以 left_rad 優先)
+      - right_rad: [float x 7] (右臂目標弧度)
+      - right_deg: [float x 7] (右臂目標角度，若同時提供則以 right_rad 優先)
+      - link_lengths: {"W": ..., "L1": ..., "L2": ..., "L3": ..., "J1_cant_deg": ...} (選填)
     """
     global LEFT_ARM_MOTORS_RAD, LEFT_ARM_MOTORS_DEG
     global RIGHT_ARM_MOTORS_RAD, RIGHT_ARM_MOTORS_DEG
     global STATE_VERSION, LAST_UPDATED_TS
 
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return jsonify({"status": "error", "message": "請求內容必須為 JSON 物件"}), 400
-
+    payload = request.get_json(silent=True) or {}
     try:
         with state_lock:
             changed = False
 
-            # 更新左臂全局電機位置
             if "left_rad" in payload and payload["left_rad"] is not None:
-                LEFT_ARM_MOTORS_RAD = clamp_arm_rad(payload["left_rad"], "left")
-                LEFT_ARM_MOTORS_DEG = [math.degrees(r) for r in LEFT_ARM_MOTORS_RAD]
+                clamped_l = clamp_arm_rad(payload["left_rad"], "left")
+                LEFT_ARM_MOTORS_RAD[:] = clamped_l
+                LEFT_ARM_MOTORS_DEG[:] = [math.degrees(v) for v in clamped_l]
                 changed = True
             elif "left_deg" in payload and payload["left_deg"] is not None:
-                raw_rad = [math.radians(float(d)) for d in payload["left_deg"]]
-                LEFT_ARM_MOTORS_RAD = clamp_arm_rad(raw_rad, "left")
-                LEFT_ARM_MOTORS_DEG = [math.degrees(r) for r in LEFT_ARM_MOTORS_RAD]
+                raw_rad_l = [math.radians(float(d)) for d in payload["left_deg"]]
+                clamped_l = clamp_arm_rad(raw_rad_l, "left")
+                LEFT_ARM_MOTORS_RAD[:] = clamped_l
+                LEFT_ARM_MOTORS_DEG[:] = [math.degrees(v) for v in clamped_l]
                 changed = True
 
-            # 更新右臂全局電機位置
             if "right_rad" in payload and payload["right_rad"] is not None:
-                RIGHT_ARM_MOTORS_RAD = clamp_arm_rad(payload["right_rad"], "right")
-                RIGHT_ARM_MOTORS_DEG = [math.degrees(r) for r in RIGHT_ARM_MOTORS_RAD]
+                clamped_r = clamp_arm_rad(payload["right_rad"], "right")
+                RIGHT_ARM_MOTORS_RAD[:] = clamped_r
+                RIGHT_ARM_MOTORS_DEG[:] = [math.degrees(v) for v in clamped_r]
                 changed = True
             elif "right_deg" in payload and payload["right_deg"] is not None:
-                raw_rad = [math.radians(float(d)) for d in payload["right_deg"]]
-                RIGHT_ARM_MOTORS_RAD = clamp_arm_rad(raw_rad, "right")
-                RIGHT_ARM_MOTORS_DEG = [math.degrees(r) for r in RIGHT_ARM_MOTORS_RAD]
+                raw_rad_r = [math.radians(float(d)) for d in payload["right_deg"]]
+                clamped_r = clamp_arm_rad(raw_rad_r, "right")
+                RIGHT_ARM_MOTORS_RAD[:] = clamped_r
+                RIGHT_ARM_MOTORS_DEG[:] = [math.degrees(v) for v in clamped_r]
                 changed = True
 
-            # 更新連桿幾何尺寸 (若有提供)
-            if isinstance(payload.get("link_lengths"), dict):
-                for k in ("W", "L1", "L2", "L3"):
-                    if k in payload["link_lengths"]:
-                        val = float(payload["link_lengths"][k])
-                        if val >= 0.04 and val != ROBOT_LINK_LENGTHS[k]:
-                            ROBOT_LINK_LENGTHS[k] = val
+            if "link_lengths" in payload and isinstance(payload["link_lengths"], dict):
+                for key in ("W", "L1", "L2", "L3"):
+                    if key in payload["link_lengths"]:
+                        val = float(payload["link_lengths"][key])
+                        if val >= 0.04 and ROBOT_LINK_LENGTHS[key] != val:
+                            ROBOT_LINK_LENGTHS[key] = val
                             changed = True
+                if "J1_cant_deg" in payload["link_lengths"]:
+                    cant_val = float(payload["link_lengths"]["J1_cant_deg"])
+                    if -45.0 <= cant_val <= 45.0 and ROBOT_LINK_LENGTHS["J1_cant_deg"] != cant_val:
+                        ROBOT_LINK_LENGTHS["J1_cant_deg"] = cant_val
+                        changed = True
 
             if changed:
                 STATE_VERSION += 1
@@ -2237,32 +2275,29 @@ def update_motor_positions() -> Tuple[Response, int]:
 
             return jsonify(build_state_snapshot()), 200
 
-    except (ValueError, TypeError) as exc:
+    except Exception as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
 
 
 @app.route("/api/reset", methods=["POST"])
-def reset_motor_positions() -> Response:
-    """將左右臂全局電機位置全部歸零"""
-    global LEFT_ARM_MOTORS_RAD, LEFT_ARM_MOTORS_DEG
-    global RIGHT_ARM_MOTORS_RAD, RIGHT_ARM_MOTORS_DEG
+def api_reset_motors() -> Response:
+    """將伺服器全局變量中的左右臂 14 個電機位置全部歸零"""
     global STATE_VERSION, LAST_UPDATED_TS
-
     with state_lock:
-        LEFT_ARM_MOTORS_RAD = [0.0] * 7
-        LEFT_ARM_MOTORS_DEG = [0.0] * 7
-        RIGHT_ARM_MOTORS_RAD = [0.0] * 7
-        RIGHT_ARM_MOTORS_DEG = [0.0] * 7
+        LEFT_ARM_MOTORS_RAD[:] = [0.0] * 7
+        LEFT_ARM_MOTORS_DEG[:] = [0.0] * 7
+        RIGHT_ARM_MOTORS_RAD[:] = [0.0] * 7
+        RIGHT_ARM_MOTORS_DEG[:] = [0.0] * 7
         STATE_VERSION += 1
         LAST_UPDATED_TS = time.time()
         return jsonify(build_state_snapshot())
 
 
 if __name__ == "__main__":
-    print("=" * 68)
+    print("=================================================================")
     print(" 雙臂 7-DoF 人形機器人正向運動學 Flask 伺服器已啟動")
-    print(" 3D 控制台網址 : http://127.0.0.1:5000")
-    print(" 讀取全局狀態  : GET  http://127.0.0.1:5000/api/state")
-    print(" 更新電機位置  : POST http://127.0.0.1:5000/api/motors")
-    print("=" * 68)
-    app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
+    print(" 3D 視覺化控制台 : http://127.0.0.1:5000")
+    print(" 全局電機狀態 API: GET  http://127.0.0.1:5000/api/state")
+    print(" 更新電機目標 API: POST http://127.0.0.1:5000/api/motors")
+    print("=================================================================")
+    app.run(host="0.0.0.0", port=5000, debug=False)
